@@ -32,9 +32,9 @@
     cur: 'nvqs.cur.v1',           // {hisUser} bác sĩ vừa đăng nhập bằng nút 🔑
   };
   const DEFAULT_CFG = {
-    // Thiết lập phòng: chọn theo chữ trong tên (không phân biệt hoa thường / dấu)
-    deptText: 'khám bệnh đa khoa',
-    subText: 'nghĩa vụ quân sự 2027', // = "PHÒNG KHÁM NGHĨA VỤ QUÂN SỰ 2027" (value 148460), tránh nhầm phòng 2026
+    // Thiết lập phòng: chọn theo value (id) của ô Khoa / Phòng, không dò theo chữ
+    deptId: '139535', // Khoa khám bệnh đa khoa
+    subId: '148460',  // PHÒNG KHÁM NGHĨA VỤ QUÂN SỰ 2027
     // Khám bệnh
     icdCode: 'Z00.0',
     icdName: 'Khám nghĩa vụ quân sự 2027',
@@ -661,7 +661,7 @@
       tplName: inp(cfg.tplName, 'Tên phiếu chỉ định mẫu (khớp một phần tên)'),
       icdCode: inp(cfg.icdCode, 'Mã ICD'), icdName: inp(cfg.icdName, 'Tên bệnh ICD'),
       chanDoan: inp(cfg.chanDoan, 'Chẩn đoán ban đầu'), lyDo: inp(cfg.lyDo, 'Lý do vào viện'), quaTrinh: inp(cfg.quaTrinh, 'Quá trình bệnh lý'),
-      deptText: inp(cfg.deptText, 'Khoa chứa chữ'), subText: inp(cfg.subText, 'Phòng chứa chữ'),
+      deptId: inp(cfg.deptId, 'Khoa value'), subId: inp(cfg.subId, 'Phòng value'),
     };
     const chIn = h('input', { type: 'checkbox' }); chIn.checked = !!cfg.inPhieu;
     const chOw = h('input', { type: 'checkbox' }); chOw.checked = !!cfg.overwrite;
@@ -671,7 +671,7 @@
       h('div', { style: 'display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:6px' },
         lab('Tên phiếu chỉ định mẫu', g.tplName), lab('Mã ICD', g.icdCode), lab('Tên bệnh ICD', g.icdName),
         lab('Chẩn đoán ban đầu', g.chanDoan), lab('Lý do vào viện', g.lyDo), lab('Quá trình bệnh lý', g.quaTrinh),
-        lab('Khoa chứa chữ', g.deptText), lab('Phòng chứa chữ', g.subText)),
+        lab('Khoa (value/id)', g.deptId), lab('Phòng (value/id)', g.subId)),
       h('label', { style: 'display:block;margin:4px 0 0;font-weight:400' }, chIn, ' In phiếu sau khi lưu CLS (Lưu&In F3 — Chrome mở hộp In, phải bấm tay)'),
       h('label', { style: 'display:block;margin:0;font-weight:400' }, chOw, ' Ghi đè cả ô đã có nội dung'));
 
@@ -726,11 +726,9 @@
     setField(u, p.hisUser); setField(pw, p.hisPass);
     b.click();
   }
-  const selByText = (sel, needle) => {
-    const n = norm(needle);
-    const o = [...sel.options].find((x) => x.value && x.value !== '-1' && norm(x.textContent).includes(n));
-    if (!o) return false;
-    sel.value = o.value; fire(sel, 'change');
+  const setSelValue = (sel, v) => {
+    if (![...sel.options].some((o) => o.value === String(v))) return false;
+    sel.value = String(v); fire(sel, 'change');
     return true;
   };
   async function initSelDept() {
@@ -740,16 +738,15 @@
     if (f.stage === 'kb') { location.href = URL_KB; return; }
     if (f.stage !== 'room') return;
     const cfg = loadCfg();
-    say('Thiết lập phòng: ' + cfg.deptText + ' / ' + cfg.subText + '…', 30000);
+    say('Thiết lập phòng: Khoa ' + cfg.deptId + ' / Phòng ' + cfg.subId + '…', 30000);
     const dept = await waitFor(() => { const s = document.getElementById('divSelectcboDEPT_ID'); return s && s.options.length > 1 && s; }, 20000);
     if (!dept) { clearFlow(); return say('Dừng: không thấy ô chọn Khoa'); }
-    if (cfg.deptText && !selByText(dept, cfg.deptText)) { clearFlow(); return say('Dừng: không có Khoa nào chứa "' + cfg.deptText + '"', 20000); }
+    if (cfg.deptId && dept.value !== cfg.deptId && !setSelValue(dept, cfg.deptId)) { clearFlow(); return say('Dừng: Khoa value ' + cfg.deptId + ' không có trong danh sách', 20000); }
     const sub = document.getElementById('divSelectcboSUBDEPT_ID');
-    if (cfg.subText) {
-      const n = norm(cfg.subText);
-      const ok = await waitFor(() => sub && [...sub.options].some((o) => o.value && o.value !== '-1' && norm(o.textContent).includes(n)), 10000);
-      if (!ok) { clearFlow(); return say('Dừng: không có Phòng nào chứa "' + cfg.subText + '"', 20000); }
-      selByText(sub, cfg.subText);
+    if (cfg.subId) {
+      const ok = await waitFor(() => sub && [...sub.options].some((o) => o.value === cfg.subId), 10000);
+      if (!ok) { clearFlow(); return say('Dừng: Phòng value ' + cfg.subId + ' không có trong danh sách', 20000); }
+      if (sub.value !== cfg.subId) setSelValue(sub, cfg.subId);
     }
     await sleep(1500); // chờ HIS ghi nhận Phòng trước khi bấm OK
     const okBtn = document.getElementById('divSelectbtnOK');
