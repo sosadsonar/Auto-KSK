@@ -29,7 +29,6 @@
     caTry: 'nvqs.caTry.v1',
     bar: 'nvqs.bar.v1',
     profiles: 'nvqs.profiles.v1', // [{label, hisUser, hisPass, caUser, caPass, kham, cls, cdha, xn}]
-    kbAlt: 'nvqs.kbAlt.v1',       // {hisUser: true} tài khoản phải dùng màn "Khám bệnh trái ngày"
     cur: 'nvqs.cur.v1',           // {hisUser} bác sĩ vừa đăng nhập bằng nút 🔑
   };
   const DEFAULT_CFG = {
@@ -51,8 +50,6 @@
   const SIGN_TTL = 20 * 60 * 1000;
   const URL_SELDEPT = 'https://bvbacgiang.vncare.vn/vnpthis/main/manager.jsp?func=../admin/SelDept';
   const URL_KB = 'https://bvbacgiang.vncare.vn/vnpthis/main/manager.jsp?func=../ngoaitru/NGT02K001_KB_MHC_vs2&type=1';
-  // "Khám bệnh trái ngày": dùng cho tài khoản không được cấp quyền màn "Khám Bệnh 2" (HIS trả về NotAuthorized.jsp)
-  const URL_KB_ALT = 'https://bvbacgiang.vncare.vn/vnpthis/main/manager.jsp?func=../ngoaitru/NGT02K001_KB_MHC&type=1';
 
   const readJSON = (k, def) => { try { const v = GM_getValue(k, ''); return v ? JSON.parse(v) : def; } catch (e) { return def; } };
   const writeJSON = (k, v) => GM_setValue(k, JSON.stringify(v));
@@ -101,10 +98,8 @@
 
   const IS_LOGIN = /\/login\/login\.jsp|\/vnpthis\/?$|\/vnpthis\/(index|login)[^/]*$/i.test(location.pathname);
   const IS_SEL = /func=\.\.\/admin\/SelDept/.test(location.search);
-  const IS_KB = /func=\.\.\/ngoaitru\/NGT02K001_KB_MHC(_vs2)?(&|$)/.test(location.search);
-  const IS_DENIED = /\/login\/NotAuthorized\.jsp/i.test(location.pathname);
-  const curUser = () => (readJSON(K.cur, null) || {}).hisUser || '';
-  const kbUrl = () => ((readJSON(K.kbAlt, {}) || {})[curUser()] ? URL_KB_ALT : URL_KB);
+  const IS_KB = /func=\.\.\/ngoaitru\/NGT02K001_KB_MHC_vs2/.test(location.search);
+  const IS_DENIED = /\/login\/NotAuthorized\.jsp/i.test(location.pathname); // HIS báo "Bạn không đủ quyền truy nhập chức năng này"
 
   // ───────────────────────────── Duyệt mọi khung (popup có thể là iframe) ─────────────────────────────
   function allDocs() {
@@ -737,11 +732,35 @@
     sel.value = String(v); fire(sel, 'change');
     return true;
   };
+  // Tên người dùng HIS của tài khoản đang đăng nhập (thanh "Người dùng: Nguyễn Văn A - LGG.xxx"), để báo lỗi quyền cho dễ nhận ra nhầm tài khoản
+  function rememberHisName() {
+    const cur = readJSON(K.cur, null);
+    if (!cur || !cur.hisUser) return;
+    const m = String(document.body.innerText || '').match(/Người dùng:\s*(.+?)\s+-\s+(\S+)/i);
+    if (m) writeJSON(K.cur, Object.assign(cur, { hisName: m[1].trim(), hisAcc: m[2].trim() }));
+  }
+  // Trang NotAuthorized.jsp: dừng luồng tự động (không mở lại trang bị chặn) và nói rõ tài khoản nào thiếu quyền gì
+  function initDenied() {
+    if (!getFlow()) return; // thao tác tay: để nguyên thông báo của HIS
+    const m = String(document.body ? document.body.innerText : '').match(/func=([^\s&]+)/);
+    const fn = m ? m[1].replace(/^.*\//, '') : '';
+    const what = /^NGT02K001_KB_MHC/.test(fn) ? 'màn Khám bệnh (' + fn + ')' : (fn || 'chức năng này');
+    const cur = readJSON(K.cur, null) || {};
+    const p = getProfiles().find((x) => x.hisUser === cur.hisUser);
+    const acc = (cur.hisUser || 'Tài khoản đang đăng nhập') + (cur.hisName ? ' (tên trên HIS: ' + cur.hisName + ')' : '');
+    const msg = ['⛔ HIS chặn: ' + acc + ' không có quyền mở ' + what + '.',
+      'Kiểm tra "Tên đăng nhập HIS" của ' + (p ? '"' + (p.label || p.hisUser) + '"' : 'bác sĩ này') + ' trong ⚙: có thể đang nhập nhầm tài khoản của người khác. Nếu đúng tài khoản thì nhờ quản trị HIS cấp quyền.'];
+    console.warn('[NVQS]', msg.join(' '));
+    clearFlow();
+    say(msg, 120000);
+  }
+
   async function initSelDept() {
     bar([btn('⚙ Cài đặt', openSettings)]);
+    rememberHisName();
     const f = getFlow();
     if (!f) return;
-    if (f.stage === 'kb') { location.href = kbUrl(); return; }
+    if (f.stage === 'kb') { location.href = URL_KB; return; }
     if (f.stage !== 'room') return;
     const cfg = loadCfg();
     say('Thiết lập phòng: Khoa ' + cfg.deptId + ' / Phòng ' + cfg.subId + '…', 30000);
@@ -798,24 +817,12 @@
   async function initOther() {
     const f = getFlow();
     if (!f) return;
-    // Bị chặn ở màn Khám bệnh: thử màn "Khám bệnh trái ngày" (nhớ cho tài khoản này); bị chặn tiếp thì dừng, không mở lại trong vòng lặp
-    if (IS_DENIED) {
-      clearFlow();
-      if (f.stage !== 'kb') return say('Dừng: HIS báo không đủ quyền truy nhập chức năng này.', 20000);
-      const m = readJSON(K.kbAlt, {}) || {}, u = curUser();
-      if (m[u]) return say('Dừng: tài khoản ' + (u || '(đăng nhập tay)') + ' không có quyền vào màn Khám bệnh (cả "Khám Bệnh 2" và "Khám bệnh trái ngày").', 30000);
-      m[u] = true;
-      writeJSON(K.kbAlt, m);
-      setFlow('kb');
-      say('Tài khoản không có quyền màn "Khám Bệnh 2" → chuyển sang "Khám bệnh trái ngày"…', 15000);
-      location.href = URL_KB_ALT;
-      return;
-    }
     if (f.stage === 'room') location.href = URL_SELDEPT;
-    else if (f.stage === 'kb') location.href = kbUrl();
+    else if (f.stage === 'kb') location.href = URL_KB;
   }
 
   async function main() {
+    if (IS_DENIED) return initDenied();
     if (IS_SEL) return initSelDept();
     if (IS_KB) return initKB();
     if (/\/login\/login\.jsp/i.test(location.pathname)) return initLogin();

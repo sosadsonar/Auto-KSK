@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         HIS - KSK >18 tuổi: Auto điền
 // @namespace    https://bvbacgiang.vncare.vn/
-// @version      0.5.6
+// @version      0.5.7
 // @description  Tự điền phiếu Khám sức khỏe trên 18 tuổi (mỗi bác sĩ điền mục của mình) + luồng tự động: đăng nhập HIS → Thiết lập phòng → Khám bệnh → mở phiếu KSK → Auto ký số (SmartCA/e-Seal).
 // @author       sosadsonar
 // @match        https://bvbacgiang.vncare.vn/vnpthis/main/manager.jsp*
@@ -871,17 +871,15 @@
 
   const URL_SELDEPT = 'https://bvbacgiang.vncare.vn/vnpthis/main/manager.jsp?func=../admin/SelDept';
   const URL_KB = 'https://bvbacgiang.vncare.vn/vnpthis/main/manager.jsp?func=../ngoaitru/NGT02K001_KB_MHC_vs2&type=1';
-  // "Khám bệnh trái ngày": dùng cho tài khoản không được cấp quyền màn "Khám Bệnh 2" (HIS trả về NotAuthorized.jsp)
-  const URL_KB_ALT = 'https://bvbacgiang.vncare.vn/vnpthis/main/manager.jsp?func=../ngoaitru/NGT02K001_KB_MHC&type=1';
 
   // Trang đăng nhập: login.jsp và cả trang gốc /vnpthis/ (nhận diện thêm bằng việc thấy ô đăng nhập)
   const IS_LOGIN = /\/login\/login\.jsp|\/vnpthis\/?$|\/vnpthis\/(index|login)[^/]*$/i.test(location.pathname) && window.top === window;
   const IS_SEL = /func=\.\.\/admin\/SelDept/.test(location.search);
-  const IS_KB = /func=\.\.\/ngoaitru\/NGT02K001_KB_MHC(_vs2)?(&|$)/.test(location.search);
-  const IS_DENIED = /\/login\/NotAuthorized\.jsp/i.test(location.pathname);
+  const IS_KB = /func=\.\.\/ngoaitru\/NGT02K001_KB_MHC_vs2/.test(location.search);
   const IS_KSK = /KSK_TREN18TUOI_TOANDAN_QD2062/.test(location.search);
   const IS_TOP = window.top === window;
-  if (!(IS_LOGIN || IS_SEL || IS_KB || IS_KSK || IS_TOP)) return; // iframe khác của HIS
+  const IS_DENIED = /\/login\/NotAuthorized\.jsp/i.test(location.pathname); // HIS báo "Bạn không đủ quyền truy nhập chức năng này"
+  if (!(IS_LOGIN || IS_SEL || IS_KB || IS_KSK || IS_TOP || IS_DENIED)) return; // iframe khác của HIS
   if (window.__kskFlow) return;
   window.__kskFlow = true;
 
@@ -891,9 +889,8 @@
     patient: 'kskAuto.patient.v1',   // {name, year, stt}
     flow: 'kskAuto.flow.v1',         // {stage: 'room' | 'kb' | 'ksk', t}
     nav: 'kskAuto.nav.v1',           // {fromDate, dept, sub}
-    cur: 'kskAuto.cur.v1',           // {hisUser} bác sĩ vừa đăng nhập bằng nút 🔑
+    cur: 'kskAuto.cur.v1',           // {hisUser, hisName} bác sĩ vừa đăng nhập bằng nút 🔑 (hisName: tên HIS hiện ở thanh "Người dùng")
     assign: 'kskAuto.assign.v1',     // {mã mục | 'TONGKET': hisUser} chọn người làm khi nhiều bác sĩ cùng phụ trách
-    kbAlt: 'kskAuto.kbAlt.v1',       // {hisUser: true} tài khoản phải dùng màn "Khám bệnh trái ngày"
     batch: 'kskAuto.batch.v1',       // chạy tất cả: {mode:'fill'|'sign', queue:[hisUser], idx, phase:'run'|'next', tried, results, t}
   };
   const SECS = [
@@ -952,8 +949,6 @@
     fire(el, 'change');
     return true;
   };
-  const curUser = () => (readJSON(KEY.cur, null) || {}).hisUser || '';
-  const kbUrl = () => ((readJSON(KEY.kbAlt, {}) || {})[curUser()] ? URL_KB_ALT : URL_KB);
   const gotoUrl = (u) => { if (typeof window.__kskNav === 'function') window.__kskNav(u); else location.href = u; };
   const h = (tag, attrs = {}, ...kids) => {
     const e = document.createElement(tag);
@@ -1070,6 +1065,7 @@
     b.phase = 'next';
     setBatch(b);
     if (!doLogout()) {
+      if (IS_DENIED) { window.top.location.href = 'https://bvbacgiang.vncare.vn/vnpthis/login/login.jsp'; return; } // trang bị chặn không có menu Đăng xuất
       b.results.push({ who: '—', lines: ['Không tìm thấy nút Đăng xuất của HIS nên dừng. Bạn tự đăng xuất rồi chạy lại.'] });
       GM_setValue(KEY.batch, ''); say(b.results.map((r) => r.who + ': ' + r.lines.join(' ')), 60000);
     }
@@ -1428,8 +1424,35 @@
   }
 
   // ───────────────────────── Trang Thiết lập phòng ─────────────────────────
+  // Tên người dùng HIS của tài khoản đang đăng nhập (thanh "Người dùng: Nguyễn Văn A - LGG.xxx"), để báo lỗi quyền cho dễ nhận ra nhầm tài khoản
+  function rememberHisName() {
+    const cur = readJSON(KEY.cur, null);
+    if (!cur || !cur.hisUser) return;
+    const m = String(document.body.innerText || '').match(/Người dùng:\s*(.+?)\s+-\s+(\S+)/i);
+    if (m) writeJSON(KEY.cur, Object.assign(cur, { hisName: m[1].trim(), hisAcc: m[2].trim() }));
+  }
+
+  // Trang NotAuthorized.jsp (cả khung ngoài lẫn hộp thoại phiếu KSK): dừng luồng tự động và nói rõ tài khoản nào thiếu quyền gì
+  function initDenied() {
+    const f = getFlow(), b = getBatch();
+    if (!f && !(b && b.phase === 'run')) return; // thao tác tay: để nguyên thông báo của HIS
+    const m = String(document.body ? document.body.innerText : '').match(/func=([^\s&]+)/);
+    const fn = m ? m[1].replace(/^.*\//, '') : '';
+    const what = /^NGT02K001_KB_MHC/.test(fn) ? 'màn Khám bệnh (' + fn + ')' : /^KSK_/.test(fn) ? 'phiếu KSK trên 18 tuổi (' + fn + ')' : (fn || 'chức năng này');
+    const cur = readJSON(KEY.cur, null) || {};
+    const p = cur.hisUser ? findProfile(cur.hisUser) : null;
+    const acc = (cur.hisUser || 'Tài khoản đang đăng nhập') + (cur.hisName ? ' (tên trên HIS: ' + cur.hisName + ')' : '');
+    const msg = ['⛔ HIS chặn: ' + acc + ' không có quyền mở ' + what + '.',
+      'Kiểm tra "Tên đăng nhập HIS" của ' + (p ? '"' + (p.label || p.hisUser) + '"' : 'bác sĩ này') + ' trong ⚙: có thể đang nhập nhầm tài khoản của người khác. Nếu đúng tài khoản thì nhờ quản trị HIS cấp quyền.'];
+    console.warn('[KSK auto]', msg.join(' '));
+    clearFlow();
+    say(msg, 120000);
+    if (b && b.phase === 'run') batchNext(msg);
+  }
+
   async function initSelDept() {
     rerender = () => {};
+    rememberHisName();
     bar([btn('⏏ Đăng xuất', () => { clearBatch(); GM_setValue('kskAuto.stop.v1', Date.now()); doLogout(); }), btn('⚙ Cài đặt', openSettings)]);
     // Ghi nhớ danh sách Khoa / Phòng (để ⚙ hiện tên cho chọn); bạn đổi khoa nào thì lưu luôn danh sách phòng của khoa đó
     waitFor(() => { const s = $('divSelectcboDEPT_ID'); return s && s.options.length > 1 && s; }, 20000).then((d) => {
@@ -1440,7 +1463,7 @@
     });
     const f = getFlow();
     if (!f) return;
-    if (f.stage === 'kb') { gotoUrl(kbUrl()); return; }          // đã bấm Thiết lập phòng, trang vừa tải lại
+    if (f.stage === 'kb') { gotoUrl(URL_KB); return; }          // đã bấm Thiết lập phòng, trang vừa tải lại
     if (f.stage !== 'room') return;
 
     say('Bước 1/6: thiết lập phòng…', 30000);
@@ -1469,10 +1492,8 @@
   const rowCells = (r) => [...r.cells].map((c) => norm(c.textContent));
   const isSelected = (r) => !!r && (r.getAttribute('aria-selected') === 'true' || r.classList.contains('ui-state-highlight'));
 
-  // Màn "Khám bệnh trái ngày" không có cột Năm sinh → khi đó không lọc theo năm sinh
-  const hasYearCol = () => { const g = $('grdDSBenhNhan'), v = g && g.closest('.ui-jqgrid'); return !!$('gs_NAMSINH') || !!(v && [...v.querySelectorAll('tr.ui-jqgrid-labels th')].some((th) => /NAM SINH/.test(norm(th.textContent)))); };
   function findRows(p) {
-    const n = norm(p.name), y = hasYearCol() ? norm(p.year) : '', s = norm(p.stt);
+    const n = norm(p.name), y = norm(p.year), s = norm(p.stt);
     return gridRows().filter((r) => { const c = rowCells(r); return c.includes(n) && (!y || c.includes(y)) && (!s || c.includes(s)); });
   }
 
@@ -1629,24 +1650,12 @@
     }
     const f = getFlow();
     if (!f) return;
-    // Bị chặn ở màn Khám bệnh: thử màn "Khám bệnh trái ngày" (nhớ cho tài khoản này); bị chặn tiếp thì dừng, không mở lại trong vòng lặp
-    if (IS_DENIED) {
-      if (f.stage !== 'kb') return stopFlow('Dừng: HIS báo không đủ quyền truy nhập chức năng này.');
-      const m = readJSON(KEY.kbAlt, {}) || {}, u = curUser();
-      if (!m[u]) {
-        m[u] = true;
-        writeJSON(KEY.kbAlt, m);
-        say('Tài khoản không có quyền màn "Khám Bệnh 2" → chuyển sang "Khám bệnh trái ngày"…', 15000);
-        gotoUrl(URL_KB_ALT);
-        return;
-      }
-      return stopFlow('Dừng: tài khoản ' + (u || '(đăng nhập tay)') + ' không có quyền vào màn Khám bệnh (cả "Khám Bệnh 2" và "Khám bệnh trái ngày").');
-    }
     if (f.stage === 'room') gotoUrl(URL_SELDEPT);
-    else if (f.stage === 'kb') gotoUrl(kbUrl());
+    else if (f.stage === 'kb') gotoUrl(URL_KB);
   }
 
-  if (IS_LOGIN) initLoginWhenReady();
+  if (IS_DENIED) initDenied();
+  else if (IS_LOGIN) initLoginWhenReady();
   else if (IS_SEL) initSelDept();
   else if (IS_KB) initKB();
   else if (IS_KSK) initKSK();
